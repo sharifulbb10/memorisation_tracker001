@@ -247,6 +247,32 @@ def restart(campaign_id):
            ON CONFLICT DO NOTHING""", (campaign_id, USER_ID))
 
 
+def undo_today(campaign_id):
+    run(f"""DELETE FROM campaign_days d USING campaigns c, topics t
+            WHERE d.campaign_id = c.id AND c.topic_id = t.id
+              AND t.user_id = %s AND c.id = %s AND d.done_on = {TODAY}""",
+        (USER_ID, campaign_id))
+
+
+def subject_names():
+    """Existing subjects, ignoring differences in capital letters."""
+    names = {}
+    for r in query("SELECT subject FROM topics WHERE user_id = %s AND subject IS NOT NULL ORDER BY id",
+                   (USER_ID,)):
+        names.setdefault(r["subject"].strip().casefold(), r["subject"].strip())
+    return sorted(names.values(), key=str.casefold)
+
+
+def subject_box(label, current=None):
+    options = subject_names()
+    match = {o.casefold(): o for o in options}
+    index = options.index(match[current.strip().casefold()]) if current else None
+    value = st.selectbox(label, options, index=index, accept_new_options=True,
+                         placeholder="Choose or type a new one")
+    value = (value or "").strip()
+    return match.get(value.casefold(), value)
+
+
 def add_topic(name, subject, notes):
     run("""WITH new_topic AS (
                INSERT INTO topics (user_id, name, subject, notes)
@@ -268,14 +294,14 @@ def update_topic(topic_id, name, subject, notes):
 def edit_form(r, place):
     with st.form(f"edit_{place}_{r['topic_id']}"):
         name = st.text_input("Topic name", r["name"])
-        subject = st.text_input("Subject", r["subject"] or "")
-        notes = st.text_area("Things to memorise", r["notes"] or "", height=200)
+        subject = subject_box("Subject", r["subject"])
+        notes = st.text_area("List to memorise", r["notes"] or "", height=200)
         if st.form_submit_button("Save changes", use_container_width=True):
             if not name.strip():
                 st.error("Enter a topic name.")
             else:
                 try:
-                    update_topic(r["topic_id"], name.strip(), subject.strip(), notes.strip())
+                    update_topic(r["topic_id"], name.strip(), subject, notes.strip())
                     st.rerun()
                 except psycopg.errors.UniqueViolation:
                     st.error("You already have a topic with this name.")
@@ -296,27 +322,33 @@ completed = [r for r in rows if r["days_done"] == 5]
 tab_today, tab_add, tab_done = st.tabs(["Today", "Add topic", "Completed"])
 
 with tab_today:
+    shown = today
+    subjects = subject_names()
+    if subjects:
+        pick = st.selectbox("Filter by subject", ["All subjects"] + subjects)
+        if pick != "All subjects":
+            shown = [r for r in today if (r["subject"] or "").strip().casefold() == pick.casefold()]
     if not today:
         st.info("No ongoing topics. Add one in the Add topic tab.")
+    elif not shown:
+        st.info("No ongoing topics in this subject.")
     else:
-        st.subheader(f"{sum(r['done_today'] for r in today)} of {len(today)} done today")
-    for r in sorted(today, key=lambda r: r["done_today"]):
+        st.subheader(f"{sum(r['done_today'] for r in shown)} of {len(shown)} done today")
+    for r in sorted(shown, key=lambda r: r["done_today"]):
         with st.container(border=True):
             st.markdown(f"**{r['name']}**")
-            if r["subject"]:
-                st.caption(r["subject"])
             dots = "●" * r["days_done"] + "○" * r["days_left"]
-            st.markdown(f'<div class="dots">{dots}</div>', unsafe_allow_html=True)
-            st.write(f"{r['days_done']} days done, {r['days_left']} left")
-            st.button(
-                "Done for today" if r["done_today"] else "I recited it 100 times",
-                key=f"done_{r['campaign_id']}",
-                disabled=r["done_today"],
-                type="primary",
-                use_container_width=True,
-                on_click=mark_done,
-                args=(r["campaign_id"],),
-            )
+            st.markdown(f'<span class="dots">{dots}</span>', unsafe_allow_html=True)
+            info = f"{r['days_done']} days done, {r['days_left']} left"
+            st.caption(f"{r['subject']}: {info}" if r["subject"] else info)
+            if r["done_today"]:
+                st.button("Undo today's mark", key=f"undo_{r['campaign_id']}",
+                          on_click=undo_today, args=(r["campaign_id"],),
+                          use_container_width=True)
+            else:
+                st.button("I recited it 100 times", key=f"done_{r['campaign_id']}",
+                          type="primary", use_container_width=True,
+                          on_click=mark_done, args=(r["campaign_id"],))
             with st.expander("Show list / options"):
                 st.text(r["notes"] or "No list saved.")
                 if st.toggle("Edit topic", key=f"t_today_{r['topic_id']}"):
@@ -328,14 +360,14 @@ with tab_today:
 with tab_add:
     with st.form("new_topic", clear_on_submit=True):
         name = st.text_input("Topic name")
-        subject = st.text_input("Subject (optional)")
-        notes = st.text_area("Things to memorise (optional)", height=200)
+        subject = subject_box("Subject (optional)")
+        notes = st.text_area("List to memorise (optional)", height=200)
         if st.form_submit_button("Add topic", use_container_width=True):
             if not name.strip():
                 st.error("Enter a topic name.")
             else:
                 try:
-                    add_topic(name.strip(), subject.strip(), notes.strip())
+                    add_topic(name.strip(), subject, notes.strip())
                     st.rerun()
                 except psycopg.errors.UniqueViolation:
                     st.error("You already have a topic with this name.")
