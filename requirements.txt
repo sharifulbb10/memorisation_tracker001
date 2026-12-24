@@ -1,0 +1,4 @@
+streamlit
+psycopg[binary]
+requests
+streamlit-cookies-controller
